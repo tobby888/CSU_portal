@@ -44,6 +44,8 @@ func main() {
 		fmt.Printf("%s (auto-detected=%v)\n", ip, auto)
 		return
 	}
+	// stdout: procd logs it as daemon.info instead of daemon.err.
+	log.SetOutput(os.Stdout)
 	if *noTime {
 		log.SetFlags(0)
 	}
