@@ -1,0 +1,28 @@
+#!/bin/sh /etc/rc.common
+# procd init script for auto_login (captive portal auto-login).
+# Install to /etc/init.d/auto_login, then:
+#   chmod +x /etc/init.d/auto_login
+#   /etc/init.d/auto_login enable && /etc/init.d/auto_login start
+
+START=99
+STOP=10
+USE_PROCD=1
+
+PROG=/usr/bin/auto_login
+ENV_FILE=/etc/auto_login/.env
+
+start_service() {
+	[ -x "$PROG" ] || { echo "$PROG not found or not executable" >&2; return 1; }
+	[ -f "$ENV_FILE" ] || { echo "$ENV_FILE not found" >&2; return 1; }
+
+	procd_open_instance
+	procd_set_param command "$PROG" -env "$ENV_FILE" -no-timestamp
+	# Restart forever on crash: threshold 3600s, 5s delay, 0 = unlimited retries.
+	procd_set_param respawn 3600 5 0
+	# Send stdout/stderr to syslog (visible with `logread -e auto_login`).
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+	# Restart the instance when the config file changes on `reload`.
+	procd_set_param file "$ENV_FILE"
+	procd_close_instance
+}

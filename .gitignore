@@ -1,0 +1,7 @@
+# Secrets
+.env
+
+# Build output
+/auto_login
+/auto_login.exe
+/dist/

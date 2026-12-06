@@ -1,0 +1,120 @@
+// auto_login watches internet connectivity and logs in to the campus
+// captive portal (eportal at 10.1.1.1:802) whenever the connection drops.
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+)
+
+var version = "dev" // overridden at build time with -ldflags "-X main.version=..."
+
+func main() {
+	envPath := flag.String("env", ".env", "path to the .env configuration file")
+	once := flag.Bool("once", false, "run a single check (and login if needed), then exit")
+	showVersion := flag.Bool("version", false, "print version and exit")
+	noTime := flag.Bool("no-timestamp", false, "omit timestamps from log lines (syslog/logread adds its own)")
+	flag.Parse()
+
+	if *showVersion {
+		fmt.Println("auto_login", version)
+		return
+	}
+	if *noTime {
+		log.SetFlags(0)
+	}
+
+	cfg, err := loadConfig(*envPath)
+	if err != nil {
+		log.Fatalf("config error: %v", err)
+	}
+	log.Printf("auto_login %s starting: account=%s wlan_user_ip=%s interval=%s",
+		version, cfg.UserAccount, cfg.WlanUserIP, cfg.CheckInterval)
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	m := &monitor{cfg: cfg, check: newCheckClient(), portal: newPortalClient()}
+
+	if *once {
+		if !m.tick(ctx) {
+			os.Exit(1)
+		}
+		return
+	}
+
+	t := time.NewTicker(cfg.CheckInterval)
+	defer t.Stop()
+	m.tick(ctx)
+	for {
+		select {
+		case <-ctx.Done():
+			log.Printf("received shutdown signal, exiting")
+			return
+		case <-t.C:
+			m.tick(ctx)
+		}
+	}
+}
+
+type monitor struct {
+	cfg    *Config
+	check  *http.Client
+	portal *http.Client
+	online *bool // last known state; nil until the first check
+}
+
+// tick performs one connectivity check and, if offline, one login attempt.
+// It returns true when the network is (or has become) online.
+func (m *monitor) tick(ctx context.Context) bool {
+	err := checkOnline(ctx, m.check)
+	if err == nil {
+		if m.online == nil || !*m.online {
+			log.Printf("connectivity OK: internet is reachable")
+		}
+		m.setOnline(true)
+		return true
+	}
+	if ctx.Err() != nil {
+		return false
+	}
+	log.Printf("connectivity check failed: %v", err)
+	m.setOnline(false)
+
+	log.Printf("attempting portal login as %s (wlan_user_ip=%s)...", m.cfg.UserAccount, m.cfg.WlanUserIP)
+	res, err := doLogin(ctx, m.portal, m.cfg)
+	switch {
+	case err != nil:
+		log.Printf("LOGIN FAILED: %v", err)
+		return false
+	case res.OK:
+		log.Printf("LOGIN SUCCEEDED: reconnected to the internet (msg=%q)", res.Msg)
+	default:
+		log.Printf("LOGIN FAILED: portal rejected the request (ret_code=%s msg=%q) raw response: %s",
+			res.RetCode, res.Msg, truncate(res.Raw, 500))
+		return false
+	}
+
+	// Give the portal a moment to open the gateway, then confirm.
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(3 * time.Second):
+	}
+	if err := checkOnline(ctx, m.check); err != nil {
+		log.Printf("login reported success but connectivity check still fails: %v", err)
+		return false
+	}
+	log.Printf("connectivity OK after login: internet is reachable")
+	m.setOnline(true)
+	return true
+}
+
+func (m *monitor) setOnline(v bool) { m.online = &v }

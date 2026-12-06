@@ -1,0 +1,7 @@
+# Files that run on the router must keep LF line endings.
+* text=auto
+*.go text eol=lf
+*.sh text eol=lf
+openwrt/** text eol=lf
+.env.example text eol=lf
+*.ps1 text eol=crlf
