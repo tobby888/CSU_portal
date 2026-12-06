@@ -1,0 +1,72 @@
+# auto_login
+
+A small Go daemon that checks internet connectivity and logs in to the campus
+captive portal (`https://10.1.1.1:802/eportal/...`) whenever the connection
+drops. It uses only the standard library, so it cross-compiles to one static binary.
+
+## How it works
+
+1. Every `CHECK_INTERVAL`, it fetches `http://www.msftconnecttest.com/connecttest.txt`
+   (with `http://www.msftncsi.com/ncsi.txt` as a fallback). Each request has a
+   5-second timeout and does not follow redirects. Only `200` with the exact
+   expected body counts as online. A redirect or any other page means the portal
+   intercepted the request.
+2. When offline, it sends the eportal login GET with URL-encoded credentials.
+   TLS verification is skipped because the portal is on a private IP.
+3. It parses the JSONP reply (`dr1003({"result":1,"msg":"Portal协议认证成功！"});`).
+   If `result` is 1, it logs `LOGIN SUCCEEDED` and checks connectivity again.
+   Otherwise it logs `LOGIN FAILED` with `ret_code`, `msg` and the raw reply.
+
+## Configuration
+
+Copy `.env.example` to `.env` and fill it in. `.env` is git-ignored.
+
+| Key | Default | Notes |
+|---|---|---|
+| `USER_ACCOUNT` | (required) | Portal account |
+| `USER_PASSWORD` | (required) | Portal password; quote it if it contains spaces or `#` |
+| `WLAN_USER_IP` | `100.70.55.166` | The router's WAN IP as the portal sees it |
+| `CHECK_INTERVAL` | `30s` | Go duration, minimum `5s` |
+
+Variables already set in the process environment override the file.
+
+Flags: `-env <path>` (default `.env`), `-once` (one check plus login, then exit;
+exit code 1 if still offline), `-no-timestamp`, `-version`.
+
+## Build
+
+```powershell
+.\build.ps1                 # -> dist\auto_login, linux/arm64, static, stripped
+go test ./...
+```
+
+This is equivalent to running
+`GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -ldflags="-s -w" -o auto_login .`
+
+## Deploy to OpenWrt
+
+```powershell
+.\deploy.ps1                       # asks for the SSH password
+.\deploy.ps1 -Password root        # non-interactive, for the test router
+```
+
+The script builds, uploads with `scp -O` (dropbear has no SFTP), and installs:
+
+| File on router | Source |
+|---|---|
+| `/usr/bin/auto_login` | `dist/auto_login` |
+| `/etc/auto_login/.env` (mode 600) | `.env` |
+| `/etc/init.d/auto_login` | `openwrt/auto_login.init` (procd) |
+
+It then runs `enable` and `start` and prints the service status and recent logs.
+procd starts the service at boot (`START=99`). It restarts the daemon if it
+crashes, with no retry limit. Output goes to syslog.
+
+Useful commands on the router:
+
+```sh
+logread -e auto_login            # logs
+logread -f -e auto_login         # follow logs
+/etc/init.d/auto_login restart   # after editing /etc/auto_login/.env
+/etc/init.d/auto_login disable && /etc/init.d/auto_login stop   # uninstall service
+```
