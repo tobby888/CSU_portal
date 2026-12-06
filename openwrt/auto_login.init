@@ -3,6 +3,11 @@
 # Install to /etc/init.d/auto_login, then:
 #   chmod +x /etc/init.d/auto_login
 #   /etc/init.d/auto_login enable && /etc/init.d/auto_login start
+#
+# Test commands (output goes to the terminal and to `logread -e auto_login`):
+#   /etc/init.d/auto_login selftest       log out, verify access is cut, log back in, verify (PASS/FAIL)
+#   /etc/init.d/auto_login portal_logout  log out only; the running service must reconnect within CHECK_INTERVAL
+#   /etc/init.d/auto_login portal_login   send one login now (harmless when already online)
 
 START=99
 STOP=10
@@ -10,6 +15,10 @@ USE_PROCD=1
 
 PROG=/usr/bin/auto_login
 ENV_FILE=/etc/auto_login/.env
+
+extra_command "selftest" "Simulate a portal disconnect and verify auto_login reconnects (internet drops for a few seconds)"
+extra_command "portal_logout" "Log out of the portal; the running service should reconnect within CHECK_INTERVAL"
+extra_command "portal_login" "Send one portal login now (harmless if already online)"
 
 start_service() {
 	[ -x "$PROG" ] || { echo "$PROG not found or not executable" >&2; return 1; }
@@ -25,4 +34,25 @@ start_service() {
 	# Restart the instance when the config file changes on `reload`.
 	procd_set_param file "$ENV_FILE"
 	procd_close_instance
+}
+
+# Run the binary once in a test mode; show output and copy it to syslog.
+run_tool() {
+	local rc_file=/tmp/auto_login.test.rc rc
+	{ "$PROG" -env "$ENV_FILE" -no-timestamp "$@" 2>&1; echo $? > "$rc_file"; } | logger -s -t auto_login-test
+	rc=$(cat "$rc_file" 2>/dev/null || echo 1)
+	rm -f "$rc_file"
+	return "$rc"
+}
+
+selftest() {
+	run_tool -test-reconnect
+}
+
+portal_logout() {
+	run_tool -logout
+}
+
+portal_login() {
+	run_tool -login
 }

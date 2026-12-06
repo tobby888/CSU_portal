@@ -20,6 +20,9 @@ var version = "dev" // overridden at build time with -ldflags "-X main.version=.
 func main() {
 	envPath := flag.String("env", ".env", "path to the .env configuration file")
 	once := flag.Bool("once", false, "run a single check (and login if needed), then exit")
+	forceLogin := flag.Bool("login", false, "send one portal login now even if online, then exit (does not disconnect)")
+	logoutOnly := flag.Bool("logout", false, "log out of the portal, then exit; a running service should reconnect within CHECK_INTERVAL")
+	testReconnect := flag.Bool("test-reconnect", false, "self-test: log out, verify traffic is blocked, log back in, verify internet is back")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	showIP := flag.Bool("show-ip", false, "print the wlan_user_ip that would be sent to the portal, then exit")
 	noTime := flag.Bool("no-timestamp", false, "omit timestamps from log lines (syslog/logread adds its own)")
@@ -41,7 +44,7 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
-		fmt.Printf("%s (auto-detected=%v)\n", ip, auto)
+		fmt.Println(ip, fmt.Sprintf("(auto-detected=%v)", auto))
 		return
 	}
 	// stdout: procd logs it as daemon.info instead of daemon.err.
@@ -54,24 +57,35 @@ func main() {
 	if err != nil {
 		log.Fatalf("config error: %v", err)
 	}
-	ipMode := cfg.WlanUserIP
-	if ipMode == "" {
-		ipMode = "auto (detected per login, DHCP)"
-	}
-	log.Printf("auto_login %s starting: account=%s wlan_user_ip=%s interval=%s",
-		version, cfg.UserAccount, ipMode, cfg.CheckInterval)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	m := &monitor{cfg: cfg, check: newCheckClient(), portal: newPortalClient()}
 
-	if *once {
-		if !m.tick(ctx) {
+	exitWith := func(ok bool) {
+		if !ok {
 			os.Exit(1)
 		}
-		return
+		os.Exit(0)
 	}
+	switch {
+	case *testReconnect:
+		exitWith(m.runReconnectTest(ctx))
+	case *logoutOnly:
+		exitWith(m.logout(ctx))
+	case *forceLogin:
+		exitWith(m.loginAndConfirm(ctx))
+	case *once:
+		exitWith(m.tick(ctx))
+	}
+
+	ipMode := cfg.WlanUserIP
+	if ipMode == "" {
+		ipMode = "auto (detected per login, DHCP)"
+	}
+	log.Printf("auto_login %s starting: account=%s wlan_user_ip=%s interval=%s",
+		version, cfg.UserAccount, ipMode, cfg.CheckInterval)
 
 	t := time.NewTicker(cfg.CheckInterval)
 	defer t.Stop()
@@ -110,7 +124,11 @@ func (m *monitor) tick(ctx context.Context) bool {
 	}
 	log.Printf("connectivity check failed: %v", err)
 	m.setOnline(false)
+	return m.loginAndConfirm(ctx)
+}
 
+// loginAndConfirm sends one portal login and then verifies connectivity.
+func (m *monitor) loginAndConfirm(ctx context.Context) bool {
 	wlanIP, auto, err := resolveWlanIP(m.cfg.WlanUserIP)
 	if err != nil {
 		log.Printf("LOGIN SKIPPED: cannot determine wlan_user_ip: %v", err)
@@ -128,6 +146,8 @@ func (m *monitor) tick(ctx context.Context) bool {
 		return false
 	case res.OK:
 		log.Printf("LOGIN SUCCEEDED: reconnected to the internet (msg=%q)", res.Msg)
+	case res.AlreadyOnline():
+		log.Printf("LOGIN NOT NEEDED: portal says this IP is already online (msg=%q)", res.Msg)
 	default:
 		log.Printf("LOGIN FAILED: portal rejected the request (ret_code=%s msg=%q) raw response: %s",
 			res.RetCode, res.Msg, truncate(res.Raw, 500))
@@ -135,13 +155,11 @@ func (m *monitor) tick(ctx context.Context) bool {
 	}
 
 	// Give the portal a moment to open the gateway, then confirm.
-	select {
-	case <-ctx.Done():
+	if !sleepCtx(ctx, 3*time.Second) {
 		return false
-	case <-time.After(3 * time.Second):
 	}
 	if err := checkOnline(ctx, m.check); err != nil {
-		log.Printf("login reported success but connectivity check still fails: %v", err)
+		log.Printf("portal accepted the login but connectivity check still fails: %v", err)
 		return false
 	}
 	log.Printf("connectivity OK after login: internet is reachable")

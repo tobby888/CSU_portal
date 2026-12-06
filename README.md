@@ -30,9 +30,17 @@ Copy `.env.example` to `.env` and fill it in. `.env` is git-ignored.
 
 Variables already set in the process environment override the file.
 
-Flags: `-env <path>` (default `.env`), `-once` (one check plus login, then exit;
-exit code 1 if still offline), `-no-timestamp`, `-version`,
-`-show-ip` (print the `wlan_user_ip` that would be sent, then exit).
+Flags:
+
+| Flag | What it does |
+|---|---|
+| `-env <path>` | config file (default `.env`) |
+| `-once` | one check, plus a login if offline, then exit (exit code 1 if still offline) |
+| `-login` | send one portal login now even if online, then exit. It does not disconnect anything. |
+| `-logout` | log out of the portal, then exit. A running service should reconnect within `CHECK_INTERVAL`. |
+| `-test-reconnect` | self-test: log out, verify access is cut, log back in, verify access is back. Prints `RESULT: PASS` (exit 0) or `FAIL`/`INCONCLUSIVE` (exit 1). |
+| `-show-ip` | print the `wlan_user_ip` that would be sent, then exit |
+| `-no-timestamp`, `-version` | |
 
 ## Build
 
@@ -71,3 +79,19 @@ logread -f -e auto_login         # follow logs
 /etc/init.d/auto_login restart   # after editing /etc/auto_login/.env
 /etc/init.d/auto_login disable && /etc/init.d/auto_login stop   # uninstall service
 ```
+
+## Testing reconnection on the router
+
+These commands print to the terminal and also copy their output to syslog (tag `auto_login-test`).
+`selftest` and `portal_logout` drop the internet for everything behind the router for a few seconds.
+
+```sh
+/etc/init.d/auto_login portal_login    # harmless: expect "LOGIN SUCCEEDED" or "LOGIN NOT NEEDED ... already online"
+/etc/init.d/auto_login selftest        # full test: expect "SELFTEST: RESULT: PASS"
+/etc/init.d/auto_login portal_logout   # then `logread -f -e auto_login` and wait up to CHECK_INTERVAL:
+                                       # the service itself should log "LOGIN SUCCEEDED"
+```
+
+If login fails, the reason is in the logged `msg=`, for example a wrong account or password.
+The service keeps retrying every `CHECK_INTERVAL`, so fixing `/etc/auto_login/.env` and running
+`/etc/init.d/auto_login restart` brings the connection back.
