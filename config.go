@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net"
 	"os"
 	"strings"
 	"time"
@@ -14,12 +15,11 @@ import (
 type Config struct {
 	UserAccount   string
 	UserPassword  string
-	WlanUserIP    string
+	WlanUserIP    string // empty = auto-detect the current (DHCP) address on each login
 	CheckInterval time.Duration
 }
 
 const (
-	defaultWlanUserIP    = "100.70.55.166"
 	defaultCheckInterval = 30 * time.Second
 )
 
@@ -77,8 +77,11 @@ func loadConfig(envPath string) (*Config, error) {
 		WlanUserIP:    os.Getenv("WLAN_USER_IP"),
 		CheckInterval: defaultCheckInterval,
 	}
-	if cfg.WlanUserIP == "" {
-		cfg.WlanUserIP = defaultWlanUserIP
+	if strings.EqualFold(cfg.WlanUserIP, "auto") {
+		cfg.WlanUserIP = ""
+	}
+	if cfg.WlanUserIP != "" && net.ParseIP(cfg.WlanUserIP).To4() == nil {
+		return nil, fmt.Errorf("invalid WLAN_USER_IP %q: expected an IPv4 address, or leave it empty for auto-detection", cfg.WlanUserIP)
 	}
 	if s := os.Getenv("CHECK_INTERVAL"); s != "" {
 		d, err := time.ParseDuration(s)

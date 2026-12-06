@@ -31,14 +31,14 @@ func newPortalClient() *http.Client {
 // buildLoginURL builds the portal login URL. The parameter order (including
 // the duplicated "lang") mirrors what the portal's own JS sends, so it is
 // assembled by hand instead of via url.Values (which would sort and merge).
-func buildLoginURL(cfg *Config) string {
+func buildLoginURL(cfg *Config, wlanIP string) string {
 	q := url.QueryEscape
 	return portalBase +
 		"?callback=" + jsonpCallback +
 		"&login_method=1" +
 		"&user_account=" + q(cfg.UserAccount) +
 		"&user_password=" + q(cfg.UserPassword) +
-		"&wlan_user_ip=" + q(cfg.WlanUserIP) +
+		"&wlan_user_ip=" + q(wlanIP) +
 		"&wlan_user_ipv6=" +
 		"&wlan_user_mac=000000000000" +
 		"&wlan_ac_ip=" +
@@ -92,8 +92,8 @@ func parseLoginResponse(body string) LoginResult {
 	return res
 }
 
-func doLogin(ctx context.Context, c *http.Client, cfg *Config) (LoginResult, error) {
-	u := buildLoginURL(cfg)
+func doLogin(ctx context.Context, c *http.Client, cfg *Config, wlanIP string) (LoginResult, error) {
+	u := buildLoginURL(cfg, wlanIP)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return LoginResult{}, err

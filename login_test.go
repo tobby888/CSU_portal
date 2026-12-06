@@ -33,7 +33,7 @@ func TestParseLoginResponse(t *testing.T) {
 
 func TestBuildLoginURLEncodesCredentials(t *testing.T) {
 	cfg := &Config{UserAccount: "user@telecom", UserPassword: "p&ss=w?rd #1", WlanUserIP: "100.70.55.166"}
-	u := buildLoginURL(cfg)
+	u := buildLoginURL(cfg, cfg.WlanUserIP)
 	parsed, err := url.Parse(u)
 	if err != nil {
 		t.Fatal(err)
@@ -71,7 +71,7 @@ func TestLoadConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	if cfg.UserAccount != "alice" || cfg.UserPassword != "se cret#x" ||
-		cfg.WlanUserIP != defaultWlanUserIP || cfg.CheckInterval != 45*time.Second {
+		cfg.WlanUserIP != "" || cfg.CheckInterval != 45*time.Second {
 		t.Errorf("unexpected config: %+v", cfg)
 	}
 }

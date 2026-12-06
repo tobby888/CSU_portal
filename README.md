@@ -11,7 +11,7 @@ drops. It uses only the standard library, so it cross-compiles to one static bin
    5-second timeout and does not follow redirects. Only `200` with the exact
    expected body counts as online. A redirect or any other page means the portal
    intercepted the request.
-2. When offline, it sends the eportal login GET with URL-encoded credentials.
+2. When offline, it finds the current WAN IP (unless `WLAN_USER_IP` is set) and sends the eportal login GET with URL-encoded credentials.
    TLS verification is skipped because the portal is on a private IP.
 3. It parses the JSONP reply (`dr1003({"result":1,"msg":"Portal协议认证成功！"});`).
    If `result` is 1, it logs `LOGIN SUCCEEDED` and checks connectivity again.
@@ -25,13 +25,14 @@ Copy `.env.example` to `.env` and fill it in. `.env` is git-ignored.
 |---|---|---|
 | `USER_ACCOUNT` | (required) | Portal account |
 | `USER_PASSWORD` | (required) | Portal password; quote it if it contains spaces or `#` |
-| `WLAN_USER_IP` | `100.70.55.166` | The router's WAN IP as the portal sees it |
+| `WLAN_USER_IP` | empty (auto) | The router's WAN IP as the portal sees it. Empty or `auto` detects the current DHCP address before every login (the source IP the kernel would use to reach 10.1.1.1). Set a fixed IPv4 to override. |
 | `CHECK_INTERVAL` | `30s` | Go duration, minimum `5s` |
 
 Variables already set in the process environment override the file.
 
 Flags: `-env <path>` (default `.env`), `-once` (one check plus login, then exit;
-exit code 1 if still offline), `-no-timestamp`, `-version`.
+exit code 1 if still offline), `-no-timestamp`, `-version`,
+`-show-ip` (print the `wlan_user_ip` that would be sent, then exit).
 
 ## Build
 

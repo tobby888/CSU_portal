@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -20,11 +21,27 @@ func main() {
 	envPath := flag.String("env", ".env", "path to the .env configuration file")
 	once := flag.Bool("once", false, "run a single check (and login if needed), then exit")
 	showVersion := flag.Bool("version", false, "print version and exit")
+	showIP := flag.Bool("show-ip", false, "print the wlan_user_ip that would be sent to the portal, then exit")
 	noTime := flag.Bool("no-timestamp", false, "omit timestamps from log lines (syslog/logread adds its own)")
 	flag.Parse()
 
 	if *showVersion {
 		fmt.Println("auto_login", version)
+		return
+	}
+	if *showIP {
+		if err := loadDotEnv(*envPath); err != nil {
+			log.Fatal(err)
+		}
+		v := os.Getenv("WLAN_USER_IP")
+		if strings.EqualFold(v, "auto") {
+			v = ""
+		}
+		ip, auto, err := resolveWlanIP(v)
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Printf("%s (auto-detected=%v)\n", ip, auto)
 		return
 	}
 	if *noTime {
@@ -35,8 +52,12 @@ func main() {
 	if err != nil {
 		log.Fatalf("config error: %v", err)
 	}
+	ipMode := cfg.WlanUserIP
+	if ipMode == "" {
+		ipMode = "auto (detected per login, DHCP)"
+	}
 	log.Printf("auto_login %s starting: account=%s wlan_user_ip=%s interval=%s",
-		version, cfg.UserAccount, cfg.WlanUserIP, cfg.CheckInterval)
+		version, cfg.UserAccount, ipMode, cfg.CheckInterval)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -88,8 +109,17 @@ func (m *monitor) tick(ctx context.Context) bool {
 	log.Printf("connectivity check failed: %v", err)
 	m.setOnline(false)
 
-	log.Printf("attempting portal login as %s (wlan_user_ip=%s)...", m.cfg.UserAccount, m.cfg.WlanUserIP)
-	res, err := doLogin(ctx, m.portal, m.cfg)
+	wlanIP, auto, err := resolveWlanIP(m.cfg.WlanUserIP)
+	if err != nil {
+		log.Printf("LOGIN SKIPPED: cannot determine wlan_user_ip: %v", err)
+		return false
+	}
+	src := "configured"
+	if auto {
+		src = "auto-detected"
+	}
+	log.Printf("attempting portal login as %s (wlan_user_ip=%s, %s)...", m.cfg.UserAccount, wlanIP, src)
+	res, err := doLogin(ctx, m.portal, m.cfg, wlanIP)
 	switch {
 	case err != nil:
 		log.Printf("LOGIN FAILED: %v", err)
