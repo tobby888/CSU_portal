@@ -4,13 +4,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
 	"net/http"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 	"time"
 )
@@ -18,34 +18,62 @@ import (
 var version = "dev" // overridden at build time with -ldflags "-X main.version=..."
 
 func main() {
-	envPath := flag.String("env", ".env", "path to the .env configuration file")
-	once := flag.Bool("once", false, "run a single check (and login if needed), then exit")
-	forceLogin := flag.Bool("login", false, "send one portal login now even if online, then exit (does not disconnect)")
-	logoutOnly := flag.Bool("logout", false, "log out of the portal, then exit; a running service should reconnect within CHECK_INTERVAL")
-	testReconnect := flag.Bool("test-reconnect", false, "self-test: log out, verify traffic is blocked, log back in, verify internet is back")
-	showVersion := flag.Bool("version", false, "print version and exit")
-	showIP := flag.Bool("show-ip", false, "print the wlan_user_ip that would be sent to the portal, then exit")
-	noTime := flag.Bool("no-timestamp", false, "omit timestamps from log lines (syslog/logread adds its own)")
-	flag.Parse()
+	if platformMain(os.Args[1:]) {
+		return
+	}
+	os.Exit(runCLI(os.Args[1:]))
+}
+
+// runCLI implements the flag-based command line shared by all platforms
+// (on OpenWrt this is the only interface). It returns the exit code.
+func runCLI(args []string) int {
+	fs := flag.NewFlagSet("auto_login", flag.ContinueOnError)
+	envPath := fs.String("env", ".env", "path to the .env configuration file")
+	once := fs.Bool("once", false, "run a single check (and login if needed), then exit")
+	forceLogin := fs.Bool("login", false, "send one portal login now even if online, then exit (does not disconnect)")
+	logoutOnly := fs.Bool("logout", false, "log out of the portal, then exit; a running service should reconnect within CHECK_INTERVAL")
+	testReconnect := fs.Bool("test-reconnect", false, "self-test: log out, verify traffic is blocked, log back in, verify internet is back")
+	showVersion := fs.Bool("version", false, "print version and exit")
+	showIP := fs.Bool("show-ip", false, "print the wlan_user_ip that would be sent to the portal, then exit")
+	noTime := fs.Bool("no-timestamp", false, "omit timestamps from log lines (syslog/logread adds its own)")
+	fs.Usage = func() {
+		out := fs.Output()
+		fmt.Fprintf(out, "auto_login %s: keeps a campus captive-portal connection logged in.", version)
+		fmt.Fprintln(out)
+		fmt.Fprintln(out)
+		fmt.Fprint(out, platformUsage())
+		fmt.Fprintln(out, "Flags (run in the foreground; without a mode flag it monitors until stopped):")
+		fs.PrintDefaults()
+	}
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(os.Stderr, "unexpected argument %q", fs.Arg(0))
+		fmt.Fprintln(os.Stderr)
+		fs.Usage()
+		return 2
+	}
 
 	if *showVersion {
 		fmt.Println("auto_login", version)
-		return
+		return 0
 	}
 	if *showIP {
 		if err := loadDotEnv(*envPath); err != nil {
-			log.Fatal(err)
+			fmt.Fprintln(os.Stderr, err)
+			return 1
 		}
-		v := os.Getenv("WLAN_USER_IP")
-		if strings.EqualFold(v, "auto") {
-			v = ""
-		}
-		ip, auto, err := resolveWlanIP(v)
+		ip, auto, err := resolveWlanIP(normalizeIP(os.Getenv("WLAN_USER_IP")))
 		if err != nil {
-			log.Fatal(err)
+			fmt.Fprintln(os.Stderr, err)
+			return 1
 		}
 		fmt.Println(ip, fmt.Sprintf("(auto-detected=%v)", auto))
-		return
+		return 0
 	}
 	// stdout: procd logs it as daemon.info instead of daemon.err.
 	log.SetOutput(os.Stdout)
@@ -55,39 +83,52 @@ func main() {
 
 	cfg, err := loadConfig(*envPath)
 	if err != nil {
-		log.Fatalf("config error: %v", err)
+		log.Printf("config error: %v", err)
+		return 1
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	m := newMonitor(cfg)
 
-	m := &monitor{cfg: cfg, check: newCheckClient(), portal: newPortalClient()}
-
-	exitWith := func(ok bool) {
-		if !ok {
-			os.Exit(1)
+	exitCode := func(ok bool) int {
+		if ok {
+			return 0
 		}
-		os.Exit(0)
+		return 1
 	}
 	switch {
 	case *testReconnect:
-		exitWith(m.runReconnectTest(ctx))
+		return exitCode(m.runReconnectTest(ctx))
 	case *logoutOnly:
-		exitWith(m.logout(ctx))
+		return exitCode(m.logout(ctx))
 	case *forceLogin:
-		exitWith(m.loginAndConfirm(ctx))
+		return exitCode(m.loginAndConfirm(ctx))
 	case *once:
-		exitWith(m.tick(ctx))
+		return exitCode(m.tick(ctx))
 	}
+	runDaemon(ctx, m)
+	return 0
+}
 
-	ipMode := cfg.WlanUserIP
+func normalizeIP(v string) string {
+	if v == "auto" || v == "AUTO" || v == "Auto" {
+		return ""
+	}
+	return v
+}
+
+// runDaemon checks connectivity every CheckInterval (logging in when needed)
+// until ctx is cancelled. Used by the console, procd and the Windows service.
+func runDaemon(ctx context.Context, m *monitor) {
+	ipMode := m.cfg.WlanUserIP
 	if ipMode == "" {
 		ipMode = "auto (detected per login, DHCP)"
 	}
 	log.Printf("auto_login %s starting: account=%s wlan_user_ip=%s interval=%s",
-		version, cfg.UserAccount, ipMode, cfg.CheckInterval)
+		version, m.cfg.UserAccount, ipMode, m.cfg.CheckInterval)
 
-	t := time.NewTicker(cfg.CheckInterval)
+	t := time.NewTicker(m.cfg.CheckInterval)
 	defer t.Stop()
 	m.tick(ctx)
 	for {
@@ -106,6 +147,10 @@ type monitor struct {
 	check  *http.Client
 	portal *http.Client
 	online *bool // last known state; nil until the first check
+}
+
+func newMonitor(cfg *Config) *monitor {
+	return &monitor{cfg: cfg, check: newCheckClient(), portal: newPortalClient()}
 }
 
 // tick performs one connectivity check and, if offline, one login attempt.

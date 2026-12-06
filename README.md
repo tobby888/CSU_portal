@@ -2,7 +2,8 @@
 
 A small Go daemon that checks internet connectivity and logs in to the campus
 captive portal (`https://10.1.1.1:802/eportal/...`) whenever the connection
-drops. It uses only the standard library, so it cross-compiles to one static binary.
+drops. It runs on OpenWrt routers (procd service) and on Windows (a native Windows service).
+The router build uses only the standard library. The Windows build adds `golang.org/x/sys` for the service API.
 
 ## How it works
 
@@ -42,10 +43,65 @@ Flags:
 | `-show-ip` | print the `wlan_user_ip` that would be sent, then exit |
 | `-no-timestamp`, `-version` | |
 
+## Windows
+
+Install it on a Windows PC that is **directly** on the campus network, such as a laptop on campus
+Wi-Fi or a PC plugged into the wall port. A PC behind the router does not need it because the router logs in.
+
+### Install (for users)
+
+1. Copy `auto_login.exe` anywhere, for example to Downloads.
+2. Double-click it and approve the administrator prompt. A menu opens:
+   ```
+   ==================== auto_login v1.0 ====================
+   Service: not installed
+     1) Install / update (enter account and password)
+     2) Status
+     3) Show log
+     4) Test reconnection (internet drops for a few seconds)
+     5) Change account / password
+     6) Restart service
+     7) Uninstall
+     0) Exit
+   ```
+3. Choose **1** and enter your portal account and password. The password is not shown as you type.
+   Press Enter at the IP and interval questions to accept the defaults (auto-detect, 30s).
+
+That's it. The program copies itself to `C:\Program Files\auto_login\`. It runs as the Windows service
+**"Auto Login (campus portal)"**, starts at every boot (delayed start, so the network comes up first) and is
+restarted by Windows if it crashes (after 5s, 10s, then every 30s). You can close the menu.
+
+| What | Where |
+|---|---|
+| Program | `C:\Program Files\auto_login\auto_login.exe` |
+| Settings | `C:\ProgramData\auto_login\.env`, readable by Administrators/SYSTEM only |
+| Log | `C:\ProgramData\auto_login\auto_login.log`, rotated at 5 MB to `auto_login.log.1` |
+
+### Command line
+
+Each command asks for administrator rights itself if it needs them.
+
+```bat
+auto_login install                    :: asks for account/password
+auto_login install -env .env          :: or import an existing .env
+auto_login install -account ",0,123@telecom" -password "secret"   :: unattended
+auto_login status                     :: service state, internet check, last log lines
+auto_login logs -f                    :: follow the log (Ctrl+C to stop)
+auto_login config                     :: change account/password, restarts the service
+auto_login test                       :: reconnection self-test (internet drops a few seconds)
+auto_login start | stop | restart
+auto_login uninstall [-purge]         :: -purge also deletes settings and logs
+auto_login run -env .env              :: foreground mode, no service
+```
+
+You can also check it with Windows tools: `services.msc` shows "Auto Login (campus portal)", and
+`sc qc auto_login` and `sc qfailure auto_login` show the startup and restart settings.
 ## Build
 
 ```powershell
-.\build.ps1                 # -> dist\auto_login, linux/arm64, static, stripped
+.\build.ps1                 # -> dist\auto_login, linux/arm64, static, stripped (router)
+.\build.ps1 -OS windows     # -> dist\auto_login.exe (Windows x64)
+.\build.ps1 -All            # router + Windows x64 + Windows arm64
 go test ./...
 ```
 
